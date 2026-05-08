@@ -1,7 +1,191 @@
-[project]
-name = "aiagent"
-version = "0.1.0"
-description = "Add your description here"
-readme = "README.md"
-requires-python = ">=3.11"
-dependencies = []
+
+[tool.poetry]
+name        = "arch-validator"
+version     = "1.0.0"
+description = "ARb agents fast api applicaton "
+readme      = "README.md"
+authors     = ["A <your.email@company.com>"]
+
+[tool.poetry.dependencies]
+python = "^3.11"
+
+# ── Web framework ──────────────────────────────────────────────────────────────
+fastapi          = "^0.115.0"
+uvicorn          = { extras = ["standard"], version = "^0.30.6" }
+# python-multipart is required for FastAPI UploadFile / Form support.
+# Without it, file upload endpoints raise a 500 at startup.
+python-multipart = "^0.0.12"
+
+# ── Pydantic / settings ────────────────────────────────────────────────────────
+# pydantic ^2.8 is the minimum for:
+#   - @computed_field decorator (used in config.py for MAX_UPLOAD_BYTES)
+#   - model_config = SettingsConfigDict (replaces class Config)
+#   - Field(exclude=True) in model serialisation
+pydantic          = "^2.8.2"
+pydantic-settings = "^2.4.0"
+python-dotenv     = "^1.0.1"
+
+# ── Azure OpenAI (raw SDK — used in llm_client.py and part2) ──────────────────
+# AzureOpenAI, APIError, RateLimitError, APIConnectionError
+openai   = "^1.45.0"
+tiktoken = "^0.7.0"    # token counting — used for prompt length logging
+
+# ── LangChain (used in Part 1 extractor — AzureChatOpenAI, ChatPromptTemplate) ─
+# Keep these in sync: langchain-openai and langchain-core must be compatible.
+# The ^0.x pins below allow any 0.Y.Z where Y >= the specified minor.
+langchain-openai = "^0.2.0"
+langchain-core   = "^0.3.0"
+
+# ── Image validation (local guardrail before LLM call) ────────────────────────
+# Pillow: Image.open(), img.size, img.convert('RGB')
+# numpy:  np.array(img).std() for pixel variance check
+Pillow = "^10.4.0"
+numpy  = "^1.26.0"    # ^1.26 avoids numpy v2 breaking API changes
+
+# ── Async file I/O (output_writer.py) ─────────────────────────────────────────
+aiofiles = "^24.1.0"
+
+# ── Retry utility ──────────────────────────────────────────────────────────────
+# Used for decorating retry logic cleanly where needed.
+# Our llm_client.py implements its own retry loop for full control over
+# logging and back-off, but tenacity is available for simpler use cases.
+tenacity = "^9.0.0"
+
+
+# ==============================================================================
+# DEVELOPMENT DEPENDENCIES
+# ==============================================================================
+# Installed only when: poetry install --with dev
+# Not included in production Docker images.
+# ==============================================================================
+
+[tool.poetry.group.dev.dependencies]
+# Test runner
+pytest            = "^8.3.0"
+# async test support — required for testing FastAPI background tasks and
+# any async service methods (job_store, evaluator background coroutine)
+pytest-asyncio    = "^0.23.8"
+# HTTPX AsyncClient — used as the FastAPI TestClient for async endpoints
+httpx             = "^0.27.0"
+# Ruff: linter + import sorter + formatter in one tool
+# Replaces: flake8, isort, pyupgrade, bandit (subset), black
+ruff              = "^0.6.0"
+# Coverage reporting
+pytest-cov        = "^5.0.0"
+
+
+# ==============================================================================
+# BUILD SYSTEM
+# ==============================================================================
+# Use poetry-core as the build backend.
+# This is required even if you only use Poetry for dep management (not packaging).
+
+[build-system]
+requires      = ["poetry-core>=1.8.0"]
+build-backend = "poetry.core.masonry.api"
+
+
+# ==============================================================================
+# RUFF — linter and formatter
+# ==============================================================================
+# Ruff replaces: flake8, isort, pyupgrade, pep8-naming, and partly bandit.
+# Run:   poetry run ruff check .          (lint)
+#        poetry run ruff check . --fix    (auto-fix safe issues)
+#        poetry run ruff format .         (format — replaces black)
+
+[tool.ruff]
+line-length    = 100
+target-version = "py311"
+src            = ["."]          # tells ruff where first-party imports live
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "F",    # pyflakes (unused imports, undefined names)
+    "W",    # pycodestyle warnings
+    "I",    # isort (import order)
+    "UP",   # pyupgrade (modernise Python syntax)
+    "B",    # flake8-bugbear (likely bugs and design issues)
+    "C4",   # flake8-comprehensions (better list/dict/set comprehensions)
+    "SIM",  # flake8-simplify (simplifiable code patterns)
+    "N",    # pep8-naming
+    "S",    # flake8-bandit (security — subset)
+]
+ignore = [
+    "E501",   # line too long — handled by ruff format, not lint
+    "B008",   # do not perform function calls in default args
+              # FastAPI uses Depends(), File(), Form() as defaults — this is intentional
+    "S101",   # use of assert — allowed in tests (see per-file-ignores)
+    "S105",   # possible hardcoded password — triggers on env var names
+    "S106",   # possible hardcoded password in argument
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*"         = ["S101", "S106"]   # assert and mock secrets are fine in tests
+"app/prompts/*"   = ["E501"]           # long prompt strings exceed line length by design
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]            # treat `app.*` imports as first-party
+
+[tool.ruff.format]
+quote-style             = "double"
+indent-style            = "space"
+skip-magic-trailing-comma = false
+
+
+# ==============================================================================
+# PYTEST
+# ==============================================================================
+# Run:   poetry run pytest
+#        poetry run pytest -k "test_extractor"       (filter by name)
+#        poetry run pytest --cov=app --cov-report=html
+
+[tool.pytest.ini_options]
+testpaths    = ["tests"]
+python_files = ["test_*.py"]
+python_classes  = ["Test*"]
+python_functions = ["test_*"]
+addopts      = "-v --tb=short --strict-markers"
+# asyncio_mode = "auto" means every async def test_* is automatically treated
+# as an async test — no need for @pytest.mark.asyncio on every function.
+asyncio_mode = "auto"
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+]
+
+# Custom markers — declared here to avoid PytestUnknownMarkWarning
+markers = [
+    "slow: marks tests as slow (deselect with '-m not slow')",
+    "integration: marks tests that call real Azure OpenAI endpoints",
+    "unit: marks pure unit tests with no external dependencies",
+]
+
+
+# ==============================================================================
+# COVERAGE
+# ==============================================================================
+# Run:   poetry run pytest --cov=app --cov-report=term-missing
+#        poetry run pytest --cov=app --cov-report=html   → opens htmlcov/index.html
+
+[tool.coverage.run]
+source  = ["app"]           # measure coverage only inside the app package
+branch  = true              # measure branch coverage, not just line coverage
+omit    = [
+    "tests/*",
+    "app/prompts/*",        # prompt strings — no logic to cover
+    ".venv/*",
+    "*/__init__.py",
+]
+
+[tool.coverage.report]
+show_missing  = true
+skip_covered  = false
+fail_under    = 70          # CI fails if coverage drops below 70%
+exclude_lines = [
+    "pragma: no cover",
+    "if __name__ == .__main__.:",
+    "raise NotImplementedError",
+    "\\.\\.\\.",             # ellipsis used in Protocol stubs
+    "if TYPE_CHECKING:",
+]

@@ -1,0 +1,260 @@
+"""
+Improved Part 2 prompt.
+
+Key changes from original:
+  1. Pillar score arithmetic is now done in post-processing Python (evaluator_service.py),
+     NOT by the LLM. LLM only emits matched/missing/required counts and raw findings.
+     This eliminates unreliable LLM arithmetic.
+  2. Decision rule is enforced in Python post-processing — LLM emits the data,
+     Python applies the thresholds deterministically.
+  3. The LLM's single job is now two clearly separated tasks:
+       Task A: Extract and normalize baseline + source components.
+       Task B: Identify matched / missing / extra / critical issues.
+     Scoring and decision are NOT the LLM's job.
+  4. Conditional component rules (WAF only if internet-facing, etc.) are made
+     explicit with IF/THEN syntax to reduce hallucination.
+  5. REQUIRED_PILLARS list is defined in Python (config) and injected at call time
+     to ensure the prompt and code are always in sync.
+"""
+
+# This is injected at runtime so it stays in sync with REQUIRED_PILLARS in config
+EVALUATOR_SYSTEM_PROMPT = """\
+You are a strict JSON generator for a cloud architecture evaluation engine.
+Return ONLY valid JSON. No markdown. No explanation. No code fences.
+Your job is to EXTRACT and COMPARE — not to score or decide. \
+Scoring and decisions are computed by the caller after you return.
+"""
+
+EVALUATOR_USER_PROMPT_TEMPLATE = """\
+# Multi-Cloud Architecture Evaluation Engine
+
+## YOUR TWO TASKS
+
+TASK A — COMPONENT EXTRACTION AND NORMALIZATION
+  1. Extract ALL visible components from BASELINE_IMAGE_ATTACHED (the attached image).
+  2. Add ONLY the required missing components listed in Section 3 that are NOT \
+already visible in the image.
+  3. Extract components from SOURCE_ARCHITECTURE (JSON below).
+  4. Normalize both lists: assign standard_type, pillar, and role to every component.
+
+TASK B — COMPARISON (do not score — just count and classify)
+  5. Compute: matched (baseline ∩ source), missing (baseline − source), \
+extra (source − baseline).
+  6. Identify critical issues: any missing component that belongs to a critical \
+capability listed in Section 3.
+  7. For every missing component, generate one recommendation and one \
+improvement_action.
+
+## INPUTS
+
+SOURCE_ARCHITECTURE:
+{source_json}
+
+BASELINE_IMAGE: BASELINE_IMAGE_ATTACHED
+(The baseline architecture diagram is the attached image.)
+
+---
+
+## SUPPORTED PROVIDERS AND ARCHITECTURE TYPES
+
+Providers: aws, azure, gcp, on_prem, hybrid, multicloud
+
+Architecture types: server_based, serverless, container_based, ai_based, ml_based,
+  ai_ml_based, data_pipeline, api_based, event_driven, hybrid
+
+---
+
+## 1. CORE PILLARS (all {pillar_count} must appear in pillar_raw_counts)
+
+{pillar_list}
+
+---
+
+## 2. BASELINE GENERATION RULES
+
+Step 1: Extract ALL visible components from BASELINE_IMAGE.
+Step 2: Add ONLY required missing components for production readiness.
+
+Rules:
+  - Do NOT remove image components.
+  - Do NOT duplicate components already extracted from the image.
+  - Reuse a component if the same purpose already exists.
+
+---
+
+## 3. MANDATORY PILLAR-WISE COMPONENTS (add ONLY if not already in the image)
+
+security:
+  identity_access, authentication_authorization,
+  one of [sso, oidc, saml, mfa],
+  least_privilege_access, secrets_management, encryption, key_management,
+  one of [security_group, nsg, firewall]
+  IF internet-facing: waf
+  IF internet-facing OR critical: ddos_protection
+
+networking:
+  private_subnet,
+  one of [private_endpoint, private_link],
+  one of [controlled_egress, nat_gateway, firewall]
+
+monitoring_logging:
+  logging, metrics, tracing
+
+reliability_ha:
+  retry
+  IF async OR event-driven: queue, dead_letter_queue
+  failover, backup
+
+compliance_governance:
+  data_classification, audit_logs, policy_enforcement
+  IF AI/ML exists: human_review, guardrails
+
+maintainability:
+  versioning, change_log, documentation, runbook_link, iac_link
+
+CONDITIONALS — apply strictly:
+  - AI Governance components ONLY if AI/ML is present in baseline or source.
+  - WAF ONLY if architecture is internet-facing.
+  - DDoS protection ONLY if internet-facing or critical.
+  - Queue/DLQ ONLY if async or event-driven flow exists.
+  - Never add a component that already exists in the image.
+
+---
+
+## 4. NORMALIZATION EXAMPLES
+
+Lambda -> function | S3 -> object_storage | IAM -> identity_access
+Azure App Service -> web_app | Cosmos DB -> nosql_database
+GKE -> container_orchestration | BigQuery -> data_warehouse
+API Gateway -> api_gateway | CloudWatch -> monitoring
+Cognito -> authentication_authorization | KMS -> key_management
+
+---
+
+## 5. CRITICAL GAP DEFINITION
+
+A component is CRITICAL if it belongs to these standard_types:
+  identity_access, authentication_authorization, encryption, key_management,
+  logging, metrics, tracing, compute (any type), object_storage, control_flow
+
+If a CRITICAL component is missing from source → mark severity = "HIGH" in \
+critical_issues.
+
+---
+
+## 6. IMPROVEMENT ACTION FORMAT (one per missing component)
+
+{{
+  "action_id": "ACT-001",
+  "priority": "HIGH | MEDIUM | LOW",
+  "pillar": "<pillar name>",
+  "finding": "<what is missing and why it matters>",
+  "recommended_action": "<specific, actionable instruction>",
+  "component_to_add": "<standard_type>",
+  "where_to_add": "<layer or integration point>",
+  "why_required": "<security / reliability / compliance reason>",
+  "expected_score_gain": 0,
+  "implementation_notes": "<specific implementation guidance>",
+  "approval_impact": "Required for approval | Required for conditional approval | Optional improvement"
+}}
+
+---
+
+## 7. REQUIRED OUTPUT FORMAT
+
+Return this exact structure. Do not omit any key.
+
+{{
+  "baseline_json": {{
+    "provider": "",
+    "architecture_type": "",
+    "components": [
+      {{
+        "id": "",
+        "name": "",
+        "standard_type": "",
+        "pillar": "",
+        "role": "",
+        "is_visible_in_image": true
+      }}
+    ],
+    "relationships": []
+  }},
+  "source_json": {{
+    "provider": "",
+    "architecture_type": "",
+    "components": [
+      {{
+        "id": "",
+        "name": "",
+        "standard_type": "",
+        "pillar": "",
+        "role": "",
+        "confidence": 0.0
+      }}
+    ],
+    "relationships": []
+  }},
+  "evaluation": {{
+    "normalized_baseline": [],
+    "normalized_source": [],
+    "matched": [],
+    "missing": [],
+    "extra": [],
+    "critical_issues": [],
+    "recommendations": [],
+    "improvement_actions": [],
+    "pillar_raw_counts": {{
+      {pillar_raw_counts_template}
+    }}
+  }},
+  "evaluation_summary": {{
+    "provider": "",
+    "architecture_type": "",
+    "strengths": [],
+    "weak_areas": [],
+    "improvement_plan": []
+  }},
+  "ui_dashboard": {{
+    "recommendations": [],
+    "improvement_actions": [],
+    "score_improvement_plan": []
+  }}
+}}
+
+---
+
+## FINAL VALIDATION CHECKLIST (self-verify before returning)
+
+  - baseline_json.components is not empty
+  - source_json.components is not empty
+  - evaluation.matched or evaluation.missing is not empty
+  - All {pillar_count} pillars present in evaluation.pillar_raw_counts
+  - Every missing component has a corresponding improvement_action
+  - No improvement_actions list is empty when missing list is non-empty
+  - JSON is valid: double quotes, lowercase booleans, no trailing commas
+"""
+
+
+def build_evaluator_prompt(source_json: dict, required_pillars: list[str]) -> str:
+    """
+    Build the final evaluator user prompt by injecting runtime values.
+    Keeping this in Python ensures the pillar list in the prompt
+    always matches REQUIRED_PILLARS in config — no manual sync needed.
+    """
+    pillar_list = "\n".join(f"  {p}" for p in required_pillars)
+    pillar_count = len(required_pillars)
+
+    # Build the pillar_raw_counts template block for the JSON schema
+    pillar_raw_counts_template = ",\n      ".join(
+        f'"{p}": {{"matched": 0, "required": 0, "missing": []}}'
+        for p in required_pillars
+    )
+
+    import json as _json
+    return EVALUATOR_USER_PROMPT_TEMPLATE.format(
+        source_json=_json.dumps(source_json, indent=2),
+        pillar_list=pillar_list,
+        pillar_count=pillar_count,
+        pillar_raw_counts_template=pillar_raw_counts_template,
+    )
